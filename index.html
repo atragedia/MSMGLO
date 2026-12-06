@@ -1683,6 +1683,7 @@
                 setTimeout(() => { history.scrollTop = history.scrollHeight; }, 50);
             }
         }
+     /* ==================== ENVIO ==================== */
         function enviarMensagem(textoForcado) {
             const inp = document.getElementById('chat-input');
             let texto = textoForcado || (inp ? inp.value.trim() : '');
@@ -1704,15 +1705,22 @@
         }
         function enviarMensagemSistema(texto) {
             if (!firebaseReady || !meuId) return;
-            set(push(ref(db, 'messages')), { tipo: 'sistema', texto, autor: 'Sistema', idAutor: 'sys', timestamp: Date.now() }).catch(()=>{});
+            set(push(ref(db, 'messages')), { tipo: 'sistema', texto, autor: 'Sistema', idAutor: 'sys', timestamp: serverTimestamp() }).catch(()=>{});
         }
-        function abrirAbaPrivada(uid, nome) {
+       function abrirAbaPrivada(idAlvo, nomeAlvo) {
+            const id = [meuId, idAlvo].sort().join('__');
+            let a = abasAbertas.find(x => x.id === id);
+            if (!a) abasAbertas.push({ id, nome: nomeAlvo });
+            else a.nome = nomeAlvo;
+            mudarAba(id);
+        }
+        /*function abrirAbaPrivada(uid, nome) {
             if (uid === meuId) return;
             const chatId = [meuId, uid].sort().join('__');
             let aba = abasAbertas.find(a => a.id === chatId);
             if (!aba) { aba = { id: chatId, nome: '💬 ' + nome }; abasAbertas.push(aba); }
             mudarAba(chatId);
-        }
+        }*/
         function enviarNudge() {
             if (!firebaseReady || !meuId) return;
             tocarAudio(audioAlerta);
@@ -1723,7 +1731,7 @@
             if (abaAtiva !== 'global' && !abaAtiva.startsWith('sala_')) {
                 const [a, b] = abaAtiva.split('__');
                 const outro = a === meuId ? b : a;
-                set(ref(db, 'alerta_para/' + outro), { de: meuNome, tipo: 'nudge', timestamp: Date.now() }).catch(()=>{});
+                set(ref(db, 'alerta_para/' + outro), { de: meuNome, tipo: 'nudge', timestamp: serverTimestamp() }).catch(()=>{});
             }
         }
         function enviarPeido() {
@@ -1733,7 +1741,7 @@
             if (abaAtiva !== 'global' && !abaAtiva.startsWith('sala_')) {
                 const [a, b] = abaAtiva.split('__');
                 const outro = a === meuId ? b : a;
-                set(ref(db, 'alerta_para/' + outro), { de: meuNome, tipo: 'peido', timestamp: Date.now() }).catch(()=>{});
+                set(ref(db, 'alerta_para/' + outro), { de: meuNome, tipo: 'peido', timestamp: serverTimestamp() }).catch(()=>{});
             }
         }
         function abrirSeletorDedo() {
@@ -1756,7 +1764,7 @@
             const alvo = sel ? sel.value : '';
             if (!alvo) return alert('Escolha um destinatário.');
             if (!firebaseReady) return;
-            set(push(ref(db, `dedo_para/${alvo}`)), { de: meuNome, idDe: meuId, timestamp: Date.now() }).catch(()=>{});
+            set(push(ref(db, `dedo_para/${alvo}`)), { de: meuNome, idDe: meuId, timestamp: serverTimestamp() }).catch(()=>{});
             mostrarToastCustom(`🖕 Dedo enviado para <strong>${usuariosOnline[alvo]?.nome || 'usuário'}</strong>`, '#e81123');
             fecharSeletorDedo();
         }
