@@ -1688,7 +1688,7 @@
             let texto = textoForcado || (inp ? inp.value.trim() : '');
             if (!texto) return;
             if (!firebaseReady || !meuId) return;
-            const msg = { autor: meuNome, idAutor: meuId, texto, timestamp: Date.now() };
+            const msg = { tipo: 'texto', autor: meuNome, idAutor: meuId, texto, timestamp: serverTimestamp() };
             let refEnvio;
             if (abaAtiva === 'global') refEnvio = push(ref(db, 'messages'));
             else if (abaAtiva.startsWith('sala_')) refEnvio = push(ref(db, `room_messages/${abaAtiva.substring(5)}`));
