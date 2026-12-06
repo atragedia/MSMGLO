@@ -1636,7 +1636,7 @@
                 document.getElementById('chat-header-img').src = outro?.foto || FOTO_SALA_PADRAO;
                 document.getElementById('chat-header-name').innerText = outro?.nome || 'Usuário';
                 document.getElementById('chat-header-recado').innerText = outro?.recado || '';
-                msgListenerAtual = onValue(ref(db, `chats/${id}`), (snap) => {
+                msgListenerAtual = onValue(ref(db, `private_messages/${id}`), (snap) => {
                     renderizarMensagensChat(snap.val(), false);
                 });
             }
@@ -1693,7 +1693,7 @@
             let refEnvio;
             if (abaAtiva === 'global') refEnvio = push(ref(db, 'messages'));
             else if (abaAtiva.startsWith('sala_')) refEnvio = push(ref(db, `room_messages/${abaAtiva.substring(5)}`));
-            else refEnvio = push(ref(db, `chats/${abaAtiva}`));
+            else refEnvio = push(ref(db, `private_messages/${abaAtiva}`));
             set(refEnvio, msg).then(() => {
                 if (!textoForcado && inp) inp.value = '';
                 tocarAudio(audioEnvioRemetente);
@@ -1707,20 +1707,22 @@
             if (!firebaseReady || !meuId) return;
             set(push(ref(db, 'messages')), { tipo: 'sistema', texto, autor: 'Sistema', idAutor: 'sys', timestamp: serverTimestamp() }).catch(()=>{});
         }
-       function abrirAbaPrivada(idAlvo, nomeAlvo) {
+       /*function abrirAbaPrivada(idAlvo, nomeAlvo) {
             const id = [meuId, idAlvo].sort().join('__');
             let a = abasAbertas.find(x => x.id === id);
             if (!a) abasAbertas.push({ id, nome: nomeAlvo });
             else a.nome = nomeAlvo;
             mudarAba(id);
-        }
-        /*function abrirAbaPrivada(uid, nome) {
+        }*/
+
+        function abrirAbaPrivada(uid, nome) {
             if (uid === meuId) return;
             const chatId = [meuId, uid].sort().join('__');
             let aba = abasAbertas.find(a => a.id === chatId);
             if (!aba) { aba = { id: chatId, nome: '💬 ' + nome }; abasAbertas.push(aba); }
             mudarAba(chatId);
-        }*/
+        }
+
         function enviarNudge() {
             if (!firebaseReady || !meuId) return;
             tocarAudio(audioAlerta);
@@ -1779,7 +1781,7 @@
         function configurarNotificacoesPM() {
             if (!firebaseReady) return;
             let iniciado = false;
-            onValue(ref(db, 'chats'), (snap) => {
+            onValue(ref(db, 'private_messages'), (snap) => {
                 if (!iniciado) { iniciado = true; return; }
                 const chats = snap.val() || {};
                 Object.keys(chats).forEach(chatId => {
@@ -2227,7 +2229,7 @@
                 if (!alvo) { alert('Escolha um adversário.'); return; }
                 if (!firebaseReady) return;
                 try {
-                    await set(ref(db, `desafios/${alvo}`), { de: meuId, nomeDe: meuNome, timestamp: Date.now() });
+                    await set(ref(db, `desafios/${alvo}`), { de: meuId, nomeDe: meuNome, timestamp: serverTimestamp() });
                     mostrarToastCustom(`⚔️ Desafio enviado para <strong>${usuariosOnline[alvo]?.nome || 'usuário'}</strong>!`, '#f39c12');
                     fecharDesafiarDama();
                 } catch (e) { alert('Erro: ' + e.message); }
