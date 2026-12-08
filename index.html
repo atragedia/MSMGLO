@@ -36,7 +36,6 @@
 
         window.dispatchEvent(new Event('firebaseReady'));
     </script>
-
     <style>
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #8ab4f8; background-image: url('https://images.unsplash.com/photo-1554034483-04fda0d3507b?q=80&w=2000&auto=format&fit=crop'); background-size: cover; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; overflow: hidden; }
         .logo-magica { mix-blend-mode: multiply; }
@@ -2469,5 +2468,1476 @@
             console.log('[Damas] ✅ Módulo carregado — promoção, reentrar, desistir e espectadores ativos.');
         })();
     </script>
+<!-- ========== PATCH MSM GLOBAL v6 — Limbo ADM via users/{uid} + anti-flood ========== -->
+<script>
+(function () {
+    'use strict';
+    const LOG = (...a) => console.log('%c[Patch MSM]', 'color:#0af;font-weight:bold', ...a);
+    const ERR = (...a) => console.error('[Patch MSM]', ...a);
+    const sg = (fn, def) => { try { return fn(); } catch (e) { return def; } };
+
+    let respondidos = {}, limbo = {}, bloqueados = {};
+    let iniciado = false, tabsRestored = false, listenerPMon = false;
+    const seenChatsUltimoTs = {};
+    const ultimoPopupPor = {};
+    const floodLog = {};
+    const ultimaMsgPorAba = {};
+    let avisoLimboMostrado = false;
+    let firstPMLoad = true;
+
+    // ---------- storage ----------
+    function lsGet(k, def) {
+        const id = sg(() => meuId, ''); if (!id) return def;
+        try { const v = localStorage.getItem('msm_' + k + '_' + id); return v ? JSON.parse(v) : def; } catch (e) { return def; }
+    }
+    function lsSet(k, v) {
+        const id = sg(() => meuId, ''); if (!id) return;
+        try { localStorage.setItem('msm_' + k + '_' + id, JSON.stringify(v)); } catch (e) {}
+    }
+
+    // ---------- abas ----------
+    function salvarAbas() {
+        if (!sg(() => meuId, '') || !tabsRestored) return;
+        const lista = sg(() => abasAbertas.filter(a => a.id !== 'global'), []);
+        lsSet('abas', lista);
+    }
+    function restaurarAbasParaMemoria() {
+        if (tabsRestored) return;
+        const salvas = lsGet('abas', []);
+        const abertas = sg(() => abasAbertas, []);
+        salvas.forEach(aba => { if (aba && aba.id && !abertas.find(a => a.id === aba.id)) abertas.push(aba); });
+        tabsRestored = true;
+    }
+
+    // ---------- LIMBO ADM (via users/{uid}/limboAdm) ----------
+    function getLimboAdm(uid) {
+        if (!uid) return null;
+        const u = sg(() => usuariosOnline[uid]);
+        if (!u || !u.limboAdm) return null;
+        const L = u.limboAdm;
+        if (!L.ativo) return null;
+        if (L.expiraEm && L.expiraEm > 0 && Date.now() > L.expiraEm) return null;
+        return L;
+    }
+    function estaEmLimboGlobal(uid) { return !!getLimboAdm(uid); }
+
+    function admLimbo(idAlvo, nomeAlvo, duracao) {
+        if (idAlvo === sg(() => meuId, '')) return alert("Você não pode se moderar.");
+        const motivo = prompt(`Motivo do LIMBO (${duracao}) em ${nomeAlvo}:`, "Comportamento inadequado");
+        if (motivo === null) return;
+        const agora = Date.now();
+        let expiraEm = 0;
+        if (duracao === '1h') expiraEm = agora + 3600 * 1000;
+        else if (duracao === '24h') expiraEm = agora + 24 * 3600 * 1000;
+        else if (duracao === '7d') expiraEm = agora + 7 * 24 * 3600 * 1000;
+        else if (duracao === '30d') expiraEm = agora + 30 * 24 * 3600 * 1000;
+        const payload = {
+            ativo: true,
+            motivo: (motivo.trim() || "Sem motivo"),
+            autor: sg(() => meuNome, 'ADM'),
+            idAutor: sg(() => meuId, ''),
+            expiraEm: expiraEm,
+            criadoEm: agora
+        };
+        try {
+            window.update(window.ref(window.db, 'users/' + idAlvo), { limboAdm: payload })
+                .then(() => {
+                    sg(() => anunciarAdmin(`LIMBO ${duracao.toUpperCase()} em ${nomeAlvo}. Motivo: ${motivo}`, 'ban'));
+                    mostrarToastCustom(`⛔ <strong>${nomeAlvo}</strong> no limbo ${duracao}`, '#e67e22');
+                    sg(() => renderizarListaAdmin && renderizarListaAdmin());
+                    setTimeout(atualizarBannerLimbo, 200);
+                })
+                .catch(e => alert("Erro: " + e.message));
+        } catch (e) { alert('Erro: ' + e.message); }
+    }
+    function admTirarLimbo(idAlvo, nomeAlvo) {
+        if (!confirm(`Tirar ${nomeAlvo} do limbo da moderação?`)) return;
+        try {
+            window.update(window.ref(window.db, 'users/' + idAlvo), { limboAdm: null })
+                .then(() => {
+                    sg(() => anunciarAdmin(`Removeu ${nomeAlvo} do limbo.`, 'unban'));
+                    mostrarToastCustom(`✅ <strong>${nomeAlvo}</strong> liberado do limbo`, '#4caf50');
+                    sg(() => renderizarListaAdmin && renderizarListaAdmin());
+                    setTimeout(atualizarBannerLimbo, 200);
+                })
+                .catch(e => alert("Erro: " + e.message));
+        } catch (e) { alert('Erro: ' + e.message); }
+    }
+
+    function atualizarBannerLimbo() {
+        const id = 'banner-limbo-adm';
+        const existing = document.getElementById(id);
+        const meu = sg(() => meuId, '');
+        const L = getLimboAdm(meu);
+        if (!L) { if (existing) existing.remove(); return; }
+        const exp = L.expiraEm ? new Date(L.expiraEm).toLocaleString() : 'PERMANENTE';
+        const chatArea = document.querySelector('.chat-area');
+        if (!chatArea) return;
+        if (existing) { existing.innerHTML = `⛔ Você está no LIMBO DA MODERAÇÃO até ${exp} — Motivo: ${L.motivo}`; return; }
+        const banner = document.createElement('div');
+        banner.id = id;
+        banner.style.cssText = 'background:#e74c3c;color:white;padding:8px 10px;font-size:11px;text-align:center;font-weight:bold;flex-shrink:0;';
+        banner.innerHTML = `⛔ Você está no LIMBO DA MODERAÇÃO até ${exp} — Motivo: ${L.motivo}`;
+        chatArea.insertBefore(banner, chatArea.firstChild);
+    }
+
+    // ---------- respondidos / limbo / bloqueados ----------
+    function marcarRespondido(outroId) {
+        if (!outroId || outroId === sg(() => meuId, '')) return;
+        if (!respondidos[outroId]) { respondidos[outroId] = true; lsSet('respondidos', respondidos); }
+        if (limbo[outroId]) { delete limbo[outroId]; lsSet('limbo', limbo); renderizarLimbo(); }
+    }
+    function addLimbo(outroId) {
+        if (!outroId || outroId === sg(() => meuId, '')) return;
+        if (limbo[outroId]) return;
+        const nome = sg(() => (usuariosOnline[outroId] && usuariosOnline[outroId].nome) || 'Usuário', 'Usuário');
+        limbo[outroId] = { nome, timestamp: Date.now() };
+        lsSet('limbo', limbo);
+        renderizarLimbo();
+    }
+    function removerLimbo(id) { if (limbo[id]) { delete limbo[id]; lsSet('limbo', limbo); renderizarLimbo(); } }
+    function bloquearContato(outroId, nome) {
+        if (!outroId) return;
+        bloqueados[outroId] = true;
+        lsSet('bloqueados', bloqueados);
+        delete respondidos[outroId];
+        lsSet('respondidos', respondidos);
+        if (!limbo[outroId]) addLimbo(outroId);
+        atualizarBlockButton();
+        mostrarToastCustom(`🚫 <strong>${nome}</strong> bloqueado. Msgs vão pro Limbo.`, '#e81123');
+    }
+    function desbloquearContato(outroId, nome) {
+        if (!outroId) return;
+        delete bloqueados[outroId];
+        lsSet('bloqueados', bloqueados);
+        atualizarBlockButton();
+        mostrarToastCustom(`✅ <strong>${nome}</strong> desbloqueado.`, '#4caf50');
+    }
+
+    // ---------- UI ----------
+    function injectUI() {
+        const gb = document.getElementById('tab-btn-global');
+        if (gb && !document.getElementById('tab-btn-limbo')) {
+            const b = document.createElement('button');
+            b.className = 'top-tab'; b.id = 'tab-btn-limbo';
+            b.innerHTML = '📥 <span class="tab-label">Limbo</span> <span id="limbo-count" style="font-size:9px;color:#e81123;font-weight:bold;"></span>';
+            b.addEventListener('click', () => sg(() => mudarAbaTop('limbo')));
+            gb.parentNode.insertBefore(b, gb.nextSibling);
+        }
+        const vg = document.getElementById('view-global');
+        if (vg && !document.getElementById('view-limbo')) {
+            const d = document.createElement('div');
+            d.id = 'view-limbo'; d.className = 'sidebar-view hidden';
+            d.innerHTML = '<div class="contacts-header"><span>📥 Limbo</span><span id="limbo-total">(0)</span></div><ul class="contact-list" id="limbo-list"></ul>';
+            vg.parentNode.insertBefore(d, vg.nextSibling);
+        }
+    }
+    function renderizarLimbo() {
+        injectUI();
+        const list = document.getElementById('limbo-list'); if (!list) return;
+        const ids = Object.keys(limbo), n = ids.length;
+        const c = document.getElementById('limbo-count'); if (c) c.innerText = n > 0 ? '(' + n + ')' : '';
+        const t = document.getElementById('limbo-total'); if (t) t.innerText = '(' + n + ')';
+        list.innerHTML = '';
+        if (!n) { list.innerHTML = '<li style="font-size:11px;color:#999;padding:15px;text-align:center;">Nenhuma conversa pendente. 🎉</li>'; return; }
+        ids.sort((a, b) => (limbo[b].timestamp || 0) - (limbo[a].timestamp || 0));
+        ids.forEach(id => {
+            const info = limbo[id];
+            const u = sg(() => usuariosOnline[id], {}) || {};
+            const nome = info.nome || u.nome || 'Usuário';
+            const cls = sg(() => getStatusClass(u.status || 'offline'), 'status-offline');
+            const L = getLimboAdm(id);
+            const isBlock = !!bloqueados[id];
+            const tag = L ? ' <span style="color:#e74c3c;font-size:9px;">⛔ LIMBO ADM</span>' : (isBlock ? ' <span style="color:#95a5a6;font-size:9px;">🚫</span>' : '');
+            const li = document.createElement('li');
+            li.className = 'contact-item'; li.style.cursor = 'pointer';
+            li.innerHTML = '<span class="status-icon ' + cls + '"></span><div class="contact-info" style="display:flex;flex-direction:column;flex:1;"><strong>' + nome + tag + '</strong><span style="font-size:10px;color:#e67e22;">💬 Aguardando</span></div><button class="btn-remove-room" title="Remover">🗑️</button>';
+            li.addEventListener('click', () => {
+                if (L) {
+                    const exp = L.expiraEm ? new Date(L.expiraEm).toLocaleString() : 'PERMANENTE';
+                    alert(`⛔ ${nome} está no LIMBO DA MODERAÇÃO.\nMotivo: ${L.motivo}\nExpira: ${exp}\n\nAssim que sair, vocês poderão conversar.`);
+                    return;
+                }
+                sg(() => abrirAbaPrivada(id, nome));
+            });
+            li.querySelector('button').addEventListener('click', e => { e.stopPropagation(); removerLimbo(id); });
+            list.appendChild(li);
+        });
+    }
+
+    // ---------- block button ----------
+    function injectBlockButton() {
+        const header = document.getElementById('chat-header');
+        if (!header || document.getElementById('btn-block-pm')) return;
+        const btn = document.createElement('button');
+        btn.id = 'btn-block-pm';
+        btn.type = 'button';
+        btn.style.cssText = 'background:transparent;border:none;font-size:20px;cursor:pointer;padding:5px;margin-left:auto;flex-shrink:0;';
+        btn.onclick = function (e) {
+            e.stopPropagation();
+            const aba = sg(() => abaAtiva, '');
+            if (!aba || aba === 'global' || aba.startsWith('sala_')) return;
+            const outroId = aba.split('__').find(x => x !== sg(() => meuId, ''));
+            if (!outroId) return;
+            const nome = sg(() => (usuariosOnline[outroId] && usuariosOnline[outroId].nome), 'Usuário');
+            if (bloqueados[outroId]) desbloquearContato(outroId, nome);
+            else bloquearContato(outroId, nome);
+        };
+        header.appendChild(btn);
+        atualizarBlockButton();
+    }
+    function atualizarBlockButton() {
+        const btn = document.getElementById('btn-block-pm'); if (!btn) return;
+        const aba = sg(() => abaAtiva, '');
+        if (!aba || aba === 'global' || aba.startsWith('sala_')) { btn.style.display = 'none'; return; }
+        const outroId = aba.split('__').find(x => x !== sg(() => meuId, ''));
+        if (!outroId) { btn.style.display = 'none'; return; }
+        btn.style.display = 'block';
+        if (bloqueados[outroId]) { btn.innerText = '🔓'; btn.title = 'Desbloquear'; }
+        else { btn.innerText = '🚫'; btn.title = 'Bloquear'; }
+    }
+
+    // ---------- extrair outroId ----------
+    function extrairOutroIdDoChat(chatId) {
+        if (!chatId) return null;
+        const meu = sg(() => meuId, ''); if (!meu || !chatId.includes(meu)) return null;
+        for (const sep of ['__', '|']) {
+            if (chatId.includes(sep)) {
+                const partes = chatId.split(sep).filter(Boolean);
+                const outro = partes.find(p => p !== meu);
+                if (outro) return outro;
+            }
+        }
+        return chatId.replace(meu, '').replace(/^[\s_\-|]+|[\s_\-|]+$/g, '') || null;
+    }
+
+    // ---------- wrapper mostrarPopupPM ----------
+    function instalarWrapperPopup() {
+        if (typeof window.mostrarPopupPM !== 'function') return false;
+        if (window.mostrarPopupPM.__patched) return true;
+        const orig = window.mostrarPopupPM;
+        window.mostrarPopupPM = function (nomeOutro, texto, chatId) {
+            const outroId = extrairOutroIdDoChat(chatId);
+            if (outroId) {
+                if (ultimoPopupPor[outroId] && Date.now() - ultimoPopupPor[outroId] < 1500) {
+                    if (!respondidos[outroId] && !bloqueados[outroId] && !estaEmLimboGlobal(outroId)) addLimbo(outroId);
+                    return;
+                }
+                ultimoPopupPor[outroId] = Date.now();
+            }
+            let resultado;
+            try { resultado = orig.apply(this, arguments); } catch (e) { ERR('orig:', e); }
+            if (!outroId) return resultado;
+            const L = getLimboAdm(outroId);
+            const isBlock = !!bloqueados[outroId];
+            const isResp = !!respondidos[outroId];
+            setTimeout(() => {
+                const popups = document.querySelectorAll('.msn-pm-popup');
+                const popup = popups[popups.length - 1];
+                if (!popup) return;
+
+                // 🔥 LIMBO ADM: popup especial
+                if (L) {
+                    const exp = L.expiraEm ? new Date(L.expiraEm).toLocaleString() : 'PERMANENTE';
+                    const body = popup.querySelector('.msn-pm-body');
+                    if (body) body.innerHTML = `<strong style="color:#e74c3c;">⛔ ${nomeOutro} (LIMBO)</strong><p style="color:#e74c3c;font-size:10px;margin:3px 0;">Esta pessoa está no limbo eterno. Assim que ela sair, vocês poderão conversar.</p><p style="font-size:9px;color:#999;margin:0;">Expira: ${exp}</p>`;
+                    popup.style.borderColor = '#e74c3c';
+                    popup.style.background = '#ffe6e6';
+                    popup.onclick = function (ev) {
+                        if (ev) ev.stopPropagation();
+                        alert(`⛔ ${nomeOutro} está no LIMBO DA MODERAÇÃO.\n\nMotivo: ${L.motivo}\nExpira: ${exp}\n\nAssim que ela sair, vocês poderão conversar.`);
+                        popup.remove();
+                    };
+                    return;
+                }
+
+                if (isBlock) {
+                    if (!isResp) addLimbo(outroId);
+                    popup.style.opacity = '0.65';
+                    const body = popup.querySelector('.msn-pm-body');
+                    if (body) body.innerHTML = `<strong>🚫 ${nomeOutro} (bloqueado)</strong><p style="font-size:10px;color:#999;">Msgs vão pro limbo.</p>`;
+                    popup.onclick = function (ev) {
+                        if (ev) ev.stopPropagation();
+                        addLimbo(outroId);
+                        popup.classList.add('fade-out');
+                        setTimeout(() => popup.remove(), 300);
+                    };
+                    return;
+                }
+
+                popup.onclick = function (ev) {
+                    if (ev) ev.stopPropagation();
+                    sg(() => abrirAbaPrivada(outroId, nomeOutro));
+                    popup.classList.add('fade-out');
+                    setTimeout(() => popup.remove(), 300);
+                };
+
+                if (isResp) sg(() => abrirAbaPrivada(outroId, nomeOutro));
+                else addLimbo(outroId);
+            }, 30);
+            return resultado;
+        };
+        window.mostrarPopupPM.__patched = true;
+        return true;
+    }
+
+    // ---------- listener private_messages ----------
+    function setupListenerPM() {
+        if (listenerPMon) return;
+        const db = sg(() => window.db), ref = sg(() => window.ref), onValue = sg(() => window.onValue);
+        if (!db || !ref || !onValue) { setTimeout(setupListenerPM, 1200); return; }
+        listenerPMon = true;
+        try {
+            onValue(ref(db, 'private_messages'), (snap) => {
+                if (!snap.exists()) return;
+                const chats = snap.val() || {};
+                const meu = sg(() => meuId, ''); if (!meu) return;
+                Object.keys(chats).forEach(chatId => {
+                    if (!chatId.includes(meu)) return;
+                    if (chatId === sg(() => abaAtiva, '')) return;
+                    const msgs = chats[chatId] || {};
+                    const arr = Object.entries(msgs).filter(([, m]) => m && m.idAutor && m.idAutor !== meu && m.timestamp);
+                    if (!arr.length) return;
+                    const ultima = arr.sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0))[arr.length - 1][1];
+                    if (seenChatsUltimoTs[chatId] && seenChatsUltimoTs[chatId] >= ultima.timestamp) return;
+                    seenChatsUltimoTs[chatId] = ultima.timestamp;
+                    if (firstPMLoad) return;
+                    if (Date.now() - ultima.timestamp > 30000) return;
+                    const outroId = extrairOutroIdDoChat(chatId);
+                    if (!outroId) return;
+                    if (estaEmLimboGlobal(outroId)) return;
+                    if (bloqueados[outroId]) { addLimbo(outroId); return; }
+                    if (respondidos[outroId]) sg(() => abrirAbaPrivada(outroId, ultima.autor || 'Usuário'));
+                    else addLimbo(outroId);
+                });
+                firstPMLoad = false;
+            });
+        } catch (e) { ERR('listener PM:', e); }
+    }
+
+    // ---------- observer ----------
+    function setupObserver() {
+        const obs = new MutationObserver(muts => {
+            muts.forEach(m => m.addedNodes.forEach(node => {
+                if (node.nodeType !== 1) return;
+                const popups = [];
+                if (node.classList && node.classList.contains('msn-pm-popup')) popups.push(node);
+                if (node.querySelectorAll) node.querySelectorAll('.msn-pm-popup').forEach(p => popups.push(p));
+                popups.forEach(popup => {
+                    if (popup.__patchHandled) return;
+                    popup.__patchHandled = '1';
+                    setTimeout(() => {
+                        if (popup.onclick && popup.onclick.toString().indexOf('stopPropagation') === -1) {
+                            const strong = popup.querySelector('strong');
+                            const nome = strong ? strong.innerText.trim() : '';
+                            if (!nome) return;
+                            const users = sg(() => usuariosOnline, {}), meu = sg(() => meuId, '');
+                            let outroId = null;
+                            for (const u in users) { if (u === meu) continue; if ((users[u].nome || '').trim() === nome) { outroId = u; break; } }
+                            if (!outroId) return;
+                            popup.onclick = function (ev) {
+                                if (ev) ev.stopPropagation();
+                                sg(() => abrirAbaPrivada(outroId, nome));
+                                popup.classList.add('fade-out');
+                                setTimeout(() => popup.remove(), 300);
+                            };
+                        }
+                    }, 40);
+                });
+            }));
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+    }
+
+    // ---------- anti-flood ----------
+    function checarFlood(chave, maxMsgs, janelaMs) {
+        const agora = Date.now();
+        if (!floodLog[chave]) floodLog[chave] = [];
+        floodLog[chave] = floodLog[chave].filter(t => agora - t < janelaMs);
+        if (floodLog[chave].length >= maxMsgs) {
+            return { bloqueado: true, espera: Math.ceil((janelaMs - (agora - floodLog[chave][0])) / 1000) };
+        }
+        floodLog[chave].push(agora);
+        return { bloqueado: false };
+    }
+
+    // ---------- wrappers ----------
+    function wrap(nome, wrapper) {
+        const orig = window[nome];
+        if (typeof orig !== 'function' || orig.__patched) return;
+        const w = wrapper(orig); w.__patched = true; window[nome] = w;
+    }
+    function applyOverrides() {
+        wrap('abrirAbaPrivada', orig => function () {
+            const r = orig.apply(this, arguments);
+            setTimeout(salvarAbas, 100);
+            setTimeout(() => { injectBlockButton(); atualizarBlockButton(); }, 60);
+            return r;
+        });
+        wrap('abrirAbaSala', orig => function () { const r = orig.apply(this, arguments); setTimeout(salvarAbas, 100); return r; });
+        wrap('mudarAba', orig => function () {
+            const r = orig.apply(this, arguments);
+            setTimeout(() => { injectBlockButton(); atualizarBlockButton(); }, 50);
+            return r;
+        });
+        wrap('enviarMensagem', orig => function () {
+            const aba = sg(() => abaAtiva, '');
+            const gf = checarFlood('global', 10, 5000);
+            if (gf.bloqueado) { mostrarToastCustom(`⏱️ Calma! Aguarde ${gf.espera}s.`, '#e81123'); return; }
+            if (aba) {
+                const pf = checarFlood('chat:' + aba, 5, 3000);
+                if (pf.bloqueado) { mostrarToastCustom(`⏱️ Muitas msgs seguidas! Aguarde ${pf.espera}s.`, '#e81123'); return; }
+            }
+            const texto = sg(() => document.getElementById('chat-input').value.trim(), '');
+            if (aba && texto) {
+                const u = ultimaMsgPorAba[aba];
+                if (u && u.texto === texto && Date.now() - u.ts < 5000) {
+                    mostrarToastCustom('⚠️ Mensagem repetida! Aguarde 5s.', '#f39c12');
+                    return;
+                }
+                ultimaMsgPorAba[aba] = { texto, ts: Date.now() };
+            }
+            const meu = sg(() => meuId, '');
+            if (estaEmLimboGlobal(meu) && !avisoLimboMostrado) {
+                avisoLimboMostrado = true;
+                mostrarToastCustom('⛔ Você está no limbo ADM. Msgs chegam, mas ninguém pode responder até você sair.', '#e74c3c');
+            }
+            if (aba && aba !== 'global' && !aba.startsWith('sala_') && aba.includes('__')) {
+                const outro = aba.split('__').find(x => x !== meu);
+                if (outro) {
+                    // 🔥 BLOQUEIA envio para pessoa no LIMBO ADM
+                    const Loutro = getLimboAdm(outro);
+                    if (Loutro) {
+                        const exp = Loutro.expiraEm ? new Date(Loutro.expiraEm).toLocaleString() : 'PERMANENTE';
+                        const nomeOutro = sg(() => (usuariosOnline[outro] && usuariosOnline[outro].nome), 'Usuário');
+                        mostrarToastCustom(`⛔ <strong>${nomeOutro}</strong> está no limbo até ${exp}. Não é possível conversar.`, '#e74c3c');
+                        return;
+                    }
+                    if (bloqueados[outro]) { delete bloqueados[outro]; lsSet('bloqueados', bloqueados); atualizarBlockButton(); }
+                    marcarRespondido(outro);
+                }
+            }
+            return orig.apply(this, arguments);
+        });
+        wrap('enviarMensagemChatDama', orig => function () {
+            const f = checarFlood('dama', 6, 4000);
+            if (f.bloqueado) { mostrarToastCustom(`⏱️ Calma no chat da dama! Aguarde ${f.espera}s.`, '#e81123'); return; }
+            return orig.apply(this, arguments);
+        });
+        wrap('renderizarAbas', orig => function () { const r = orig.apply(this, arguments); salvarAbas(); return r; });
+        wrap('mudarAbaTop', orig => function (tipo) {
+            if (tipo === 'limbo') {
+                ['view-amigos','view-salas','view-global','view-limbo'].forEach(id => { const v = document.getElementById(id); if (v) v.classList.add('hidden'); });
+                ['tab-btn-amigos','tab-btn-salas','tab-btn-global','tab-btn-limbo'].forEach(id => { const b = document.getElementById(id); if (b) b.classList.remove('active'); });
+                const vl = document.getElementById('view-limbo'); if (vl) vl.classList.remove('hidden');
+                const bl = document.getElementById('tab-btn-limbo'); if (bl) bl.classList.add('active');
+                renderizarLimbo(); return;
+            }
+            return orig.apply(this, arguments);
+        });
+
+        // ---- Botões de limbo no painel admin ----
+        wrap('renderizarUsuarioAdmin', orig => function (id, user, container) {
+            const r = orig.call(this, id, user, container);
+            if (typeof temPermissao === 'function' && !temPermissao('kick')) return r;
+            const items = container.querySelectorAll('.admin-user-item');
+            const item = items[items.length - 1];
+            if (!item) return r;
+            const actions = item.querySelector('.admin-actions');
+            if (!actions) return r;
+            actions.querySelectorAll('.btn-limbo-adm').forEach(b => b.remove());
+            const L = getLimboAdm(id);
+            if (L) {
+                const exp = L.expiraEm ? new Date(L.expiraEm).toLocaleString() : 'PERM';
+                const tag = document.createElement('span');
+                tag.className = 'btn-limbo-adm';
+                tag.style.cssText = 'font-size:9px;color:#e74c3c;font-weight:bold;margin-right:4px;';
+                tag.innerText = '⛔ ' + exp;
+                actions.appendChild(tag);
+                const btn = document.createElement('button');
+                btn.className = 'btn-unban btn-limbo-adm';
+                btn.innerText = '🔓 Liberar';
+                btn.style.cssText = 'font-size:9px;padding:3px 5px;';
+                btn.onclick = () => admTirarLimbo(id, user.nome);
+                actions.appendChild(btn);
+            } else {
+                const wrap2 = document.createElement('div');
+                wrap2.className = 'btn-limbo-adm';
+                wrap2.style.cssText = 'display:inline-flex;gap:2px;';
+                [['1h','⏱️1h'],['24h','⏱️24h'],['7d','⏱️7d'],['30d','⏱️30d'],['perm','♾️']].forEach(([d, lb]) => {
+                    const btn = document.createElement('button');
+                    btn.className = 'btn-ban-temp';
+                    btn.innerText = lb;
+                    btn.title = 'Limbo ' + d;
+                    btn.style.cssText = 'font-size:8px;padding:2px 4px;';
+                    btn.onclick = () => admLimbo(id, user.nome, d);
+                    wrap2.appendChild(btn);
+                });
+                actions.appendChild(wrap2);
+            }
+            return r;
+        });
+
+        wrap('iniciarSessao', orig => function () {
+            if (!iniciado) {
+                respondidos = lsGet('respondidos', {});
+                limbo = lsGet('limbo', {});
+                bloqueados = lsGet('bloqueados', {});
+                restaurarAbasParaMemoria();
+            }
+            const r = orig.apply(this, arguments);
+            if (!iniciado) {
+                iniciado = true;
+                setTimeout(() => {
+                    sg(() => renderizarAbas());
+                    renderizarLimbo();
+                    instalarWrapperPopup();
+                    setupListenerPM();
+                    setupObserver();
+                    injectBlockButton();
+                    atualizarBlockButton();
+                    atualizarBannerLimbo();
+                    LOG('🎉 setup v6 completo');
+                }, 300);
+            }
+            return r;
+        });
+    }
+
+    // ---- refresh periódico do limbo (remove expirados + banner) ----
+    setInterval(() => {
+        renderizarLimbo();
+        atualizarBannerLimbo();
+    }, 8000);
+
+    // ---------- reset logout ----------
+    try {
+        const auth = sg(() => window.auth);
+        if (auth && window.onAuthStateChanged) {
+            window.onAuthStateChanged(auth, user => {
+                if (!user) {
+                    iniciado = false; tabsRestored = false;
+                    respondidos = {}; limbo = {}; bloqueados = {};
+                    for (const k in seenChatsUltimoTs) delete seenChatsUltimoTs[k];
+                    for (const k in ultimoPopupPor) delete ultimoPopupPor[k];
+                    for (const k in floodLog) delete floodLog[k];
+                    for (const k in ultimaMsgPorAba) delete ultimaMsgPorAba[k];
+                    avisoLimboMostrado = false;
+                    firstPMLoad = true;
+                }
+            });
+        }
+    } catch (e) {}
+
+    // ---------- debug ----------
+    window._patch_debug = function () {
+        const id = sg(() => meuId, '');
+        LOG('=== DEBUG v6 ===');
+        LOG('meuId:', id, '| sessao:', sg(() => sessaoIniciada), '| iniciado:', iniciado);
+        LOG('abasAbertas:', JSON.parse(JSON.stringify(sg(() => abasAbertas, []))));
+        LOG('respondidos:', respondidos);
+        LOG('limbo:', limbo);
+        LOG('bloqueados:', bloqueados);
+        LOG('meu limboAdm:', getLimboAdm(id));
+        LOG('users[meuId].limboAdm no banco:', sg(() => usuariosOnline[meuId] && usuariosOnline[meuId].limboAdm));
+        LOG('mostrarPopupPM patcheado?', !!sg(() => window.mostrarPopupPM && window.mostrarPopupPM.__patched, false));
+        LOG('listenerPM:', listenerPMon);
+        LOG('===============');
+    };
+    window._patch_listarLimbos = function () {
+        const users = sg(() => usuariosOnline, {});
+        const res = [];
+        for (const uid in users) {
+            const L = getLimboAdm(uid);
+            if (L) res.push({ uid, nome: users[uid].nome, motivo: L.motivo, expiraEm: L.expiraEm, perm: !L.expiraEm });
+        }
+        LOG('Usuários no limbo ADM:', res);
+        return res;
+    };
+
+    // ---------- init ----------
+    function init() {
+        applyOverrides();
+        injectUI();
+        if (sg(() => meuId, '') && sg(() => sessaoIniciada, false) && !iniciado) {
+            iniciado = true;
+            respondidos = lsGet('respondidos', {});
+            limbo = lsGet('limbo', {});
+            bloqueados = lsGet('bloqueados', {});
+            restaurarAbasParaMemoria();
+            setTimeout(() => {
+                sg(() => renderizarAbas());
+                renderizarLimbo();
+                instalarWrapperPopup();
+                setupListenerPM();
+                setupObserver();
+                injectBlockButton();
+                atualizarBlockButton();
+                atualizarBannerLimbo();
+            }, 300);
+        }
+        if (!instalarWrapperPopup()) {
+            let n = 0;
+            const t = setInterval(() => { if (instalarWrapperPopup() || ++n > 20) clearInterval(t); }, 500);
+        }
+    }
+    init();
+    [100, 500, 1500, 3000].forEach(t => setTimeout(init, t));
+    LOG('✅ v6 carregado');
+})();
+</script>
+<!-- ========== PATCH MSM GLOBAL v19 — Substituição completa de abrirAbaPrivada ========== -->
+<script>
+(function () {
+    'use strict';
+    const LOG = (...a) => console.log('%c[Patch MSM v19]', 'color:#0af;font-weight:bold', ...a);
+    const sg = (fn, def) => { try { return fn(); } catch (e) { return def; } };
+
+    // ============ ÁUDIO ============
+    const AUDIO_THROTTLE_MS = {
+        'som-online':          200,
+        'som-envio-remetente': 1500,
+        'som-envio':           1000,
+        'som-alerta':          1500,
+        'som-peido':           3000,
+        'som-alerta-adm':      2000,
+        'som-promocao-adm':    2000,
+        'som-login':           3000,
+        '_default':            800
+    };
+    const ultimoAudioPorEl = {};
+    let audiosBloqueados = 0;
+
+    // ============ ADMIN DEDUPE ============
+    const JANELA_ADMIN_MS = 30000;
+    const toastRecent = {};
+    let adminBloqueadas = 0;
+
+    function hashStr(s) {
+        s = String(s || '').substring(0, 400);
+        let h = 0;
+        for (let i = 0; i < s.length; i++) { h = ((h << 5) - h) + s.charCodeAt(i); h = h & h; }
+        return 'h' + Math.abs(h).toString(36);
+    }
+    function serializarArg(a) {
+        if (a === null) return 'null';
+        if (a === undefined) return 'undef';
+        if (typeof a === 'string') return a;
+        if (typeof a === 'number' || typeof a === 'boolean') return String(a);
+        if (typeof a === 'object') {
+            try { const o = {}; Object.keys(a).sort().forEach(k => o[k] = a[k]); return JSON.stringify(o); }
+            catch (e) { return '[obj]'; }
+        }
+        return String(a);
+    }
+
+    // ============ ESTADO DE AUTO-OPEN ============
+    let _ultimoPopupUid = null;
+    let _ultimoPopupTs = 0;
+    let _ultimoCliqueTs = 0;
+    let _ultimoCliquePopupTs = 0;
+    let aberturasLaranja = 0;
+    let focosNormais = 0;
+
+    document.addEventListener('click', (e) => {
+        _ultimoCliqueTs = Date.now();
+        if (e.target && e.target.closest) {
+            if (e.target.closest('.msn-pm-popup')) _ultimoCliquePopupTs = Date.now();
+        }
+    }, true);
+    document.addEventListener('touchstart', (e) => {
+        _ultimoCliqueTs = Date.now();
+        if (e.target && e.target.closest) {
+            if (e.target.closest('.msn-pm-popup')) _ultimoCliquePopupTs = Date.now();
+        }
+    }, { passive: true, capture: true });
+
+    // ============ LISTENER PRIVATE_MESSAGES: detecta msg nova ============
+    function setupListenerPM() {
+        const db = sg(() => window.db), ref = sg(() => window.ref), onValue = sg(() => window.onValue);
+        if (!db || !ref || !onValue) { setTimeout(setupListenerPM, 1500); return; }
+        const seenChatTs = {};
+        onValue(ref(db, 'private_messages'), (snap) => {
+            if (!snap.exists()) return;
+            const chats = snap.val() || {};
+            const meu = sg(() => meuId, '');
+            if (!meu) return;
+            Object.keys(chats).forEach(chatId => {
+                if (!chatId.includes(meu)) return;
+                const msgs = chats[chatId] || {};
+                const arr = Object.entries(msgs).filter(([, m]) => m && m.idAutor && m.idAutor !== meu && m.timestamp);
+                if (!arr.length) return;
+                const ultima = arr.sort((a, b) => (a[1].timestamp || 0) - (b[1].timestamp || 0))[arr.length - 1][1];
+                if (seenChatTs[chatId] && seenChatTs[chatId] >= ultima.timestamp) return;
+                seenChatTs[chatId] = ultima.timestamp;
+                if (Date.now() - ultima.timestamp > 5000) return;
+                _ultimoPopupUid = ultima.idAutor;
+                _ultimoPopupTs = Date.now();
+                LOG('📩 msg nova de', ultima.idAutor, '(' + (ultima.autor || '?') + ')');
+            });
+        });
+        LOG('👁️ listener private_messages ativo');
+    }
+
+    // ============ SUBSTITUIÇÃO COMPLETA DE abrirAbaPrivada ============
+    let origAbrirAbaPrivada = null;
+
+    function substituirAbrirAba() {
+        if (!origAbrirAbaPrivada) origAbrirAbaPrivada = window.abrirAbaPrivada;
+        if (typeof origAbrirAbaPrivada !== 'function') return false;
+        if (window.abrirAbaPrivada.__patchedV19) return true;
+
+        window.abrirAbaPrivada = function (outroId, nomeOutro) {
+            const agora = Date.now();
+            const popupRecente = _ultimoPopupUid === outroId && _ultimoPopupTs > 0 && (agora - _ultimoPopupTs) < 3000;
+            const cliqueNoPopup = _ultimoCliquePopupTs > 0 && (agora - _ultimoCliquePopupTs) < 800;
+            const cliqueEmOutroLugar = _ultimoCliqueTs > 0 && (agora - _ultimoCliqueTs) < 400;
+
+            LOG('📞 abrirAbaPrivada(' + (nomeOutro || outroId) + ') | popupRecente:' + popupRecente + ' | cliqueNoPopup:' + cliqueNoPopup + ' | cliqueOutro:' + cliqueEmOutroLugar);
+
+            if (popupRecente && !cliqueNoPopup && !cliqueEmOutroLugar) {
+                // AUTO: laranja sem focar
+                const meu = sg(() => meuId, '');
+                const tabId = [meu, outroId].sort().join('__');
+                const abertas = sg(() => abasAbertas, []);
+                if (!abertas.find(a => a.id === tabId)) {
+                    abertas.push({ id: tabId, nome: nomeOutro || 'Chat' });
+                }
+                if (sg(() => abaAtiva, '') !== tabId) {
+                    sg(() => { abasNaoLidas[tabId] = true; });
+                }
+                sg(() => renderizarAbas());
+                aberturasLaranja++;
+                LOG('🟠 ABA LARANJA (não focou):', nomeOutro, '(total:', aberturasLaranja + ')');
+                return;
+            }
+
+            // MANUAL: foca normal
+            focosNormais++;
+            LOG('🎯 FOCO normal:', nomeOutro, '(total:', focosNormais + ')');
+            return origAbrirAbaPrivada.apply(this, arguments);
+        };
+        window.abrirAbaPrivada.__patchedV19 = true;
+        LOG('✅ abrirAbaPrivada substituído completamente');
+        return true;
+    }
+
+    // ============ LIMPAR LARANJA AO CLICAR EM ABA ============
+    function wrapMudarAbaLimpar() {
+        const orig = window.mudarAba;
+        if (typeof orig !== 'function' || orig.__patchedV19) return false;
+        window.mudarAba = function (id) {
+            if (id && sg(() => abasNaoLidas[id], false)) {
+                sg(() => { delete abasNaoLidas[id]; });
+            }
+            return orig.apply(this, arguments);
+        };
+        window.mudarAba.__patchedV19 = true;
+        LOG('✅ wrap: mudarAba (só limpa laranja)');
+        return true;
+    }
+
+    // ============ GLOBAL UNREAD ============
+    function setupGlobalUnread() {
+        const db = sg(() => window.db), ref = sg(() => window.ref), onValue = sg(() => window.onValue);
+        if (!db || !ref || !onValue) { setTimeout(setupGlobalUnread, 1500); return; }
+        let primeiraCarga = true;
+        const vistos = {};
+        onValue(ref(db, 'messages'), (snap) => {
+            if (!snap.exists()) return;
+            const msgs = snap.val();
+            const isFirst = primeiraCarga;
+            primeiraCarga = false;
+            for (const id in msgs) {
+                if (vistos[id]) continue;
+                vistos[id] = true;
+                if (isFirst) continue;
+                const m = msgs[id];
+                if (!m) continue;
+                if (m.tipo === 'admin' || m.tipo === 'sistema' || m.tipo === 'system') continue;
+                if (sg(() => abaAtiva, '') !== 'global') {
+                    sg(() => { abasNaoLidas['global'] = true; });
+                    sg(() => renderizarAbas());
+                    LOG('🌐 global marcada laranja');
+                    break;
+                }
+            }
+        });
+        LOG('👁️ listener global-unread ativo');
+    }
+
+    // ============ ÁUDIO ============
+    function wrapTocarAudio() {
+        const orig = window.tocarAudio;
+        if (typeof orig !== 'function' || orig.__patchedV19) return false;
+        window.tocarAudio = function (el) {
+            if (!el) return;
+            const id = el.id || ('anon_' + (el.src || '').substring(0, 30));
+            const limite = AUDIO_THROTTLE_MS[id] !== undefined ? AUDIO_THROTTLE_MS[id] : AUDIO_THROTTLE_MS._default;
+            const agora = Date.now();
+            if (ultimoAudioPorEl[id] && (agora - ultimoAudioPorEl[id]) < limite) {
+                audiosBloqueados++;
+                return;
+            }
+            ultimoAudioPorEl[id] = agora;
+            return orig.apply(this, arguments);
+        };
+        window.tocarAudio.__patchedV19 = true;
+        LOG('✅ wrap: tocarAudio');
+        return true;
+    }
+
+    // ============ ADMIN TOAST ============
+    function wrapToastAdmin() {
+        const orig = window.mostrarToastAdmin;
+        if (typeof orig !== 'function' || orig.__patchedV19) return false;
+        window.mostrarToastAdmin = function (d) {
+            const agora = Date.now();
+            let chave;
+            if (d && typeof d === 'object') {
+                chave = hashStr('adm|' + (d.autor || '') + '|' + (d.cargo || '') + '|' + (d.texto || '') + '|' + (d.categoria || ''));
+            } else {
+                chave = hashStr('adm|' + serializarArg(d));
+            }
+            if (toastRecent[chave] && agora - toastRecent[chave] < JANELA_ADMIN_MS) {
+                adminBloqueadas++;
+                return;
+            }
+            toastRecent[chave] = agora;
+            return orig.apply(this, arguments);
+        };
+        window.mostrarToastAdmin.__patchedV19 = true;
+        LOG('✅ wrap: mostrarToastAdmin');
+        return true;
+    }
+
+    // ============ INSTALAR ============
+    function instalar() {
+        substituirAbrirAba();
+        wrapMudarAbaLimpar();
+        wrapTocarAudio();
+        wrapToastAdmin();
+    }
+    instalar();
+    [50, 100, 300, 800, 1500, 3000, 5000].forEach(t => setTimeout(instalar, t));
+
+    let tentativas = 0;
+    const tLoop = setInterval(() => {
+        instalar();
+        if (++tentativas > 40) clearInterval(tLoop);
+    }, 500);
+
+    setupListenerPM();
+    setupGlobalUnread();
+
+    setInterval(() => {
+        const agora = Date.now();
+        Object.keys(toastRecent).forEach(k => { if (agora - toastRecent[k] > 300000) delete toastRecent[k]; });
+        Object.keys(ultimoAudioPorEl).forEach(k => { if (agora - ultimoAudioPorEl[k] > 60000) delete ultimoAudioPorEl[k]; });
+    }, 10000);
+
+    try {
+        const auth = window.auth;
+        if (auth && window.onAuthStateChanged) {
+            window.onAuthStateChanged(auth, user => {
+                if (!user) { _ultimoPopupUid = null; _ultimoPopupTs = 0; _ultimoCliqueTs = 0; _ultimoCliquePopupTs = 0; }
+            });
+        }
+    } catch (e) {}
+
+    window._patch_v19_debug = function () {
+        LOG('=== DEBUG v19 ===');
+        LOG('meuId:', sg(() => meuId, 'VAZIO'));
+        LOG('abaAtiva:', sg(() => abaAtiva, '?'));
+        LOG('abasNaoLidas:', sg(() => abasNaoLidas, {}));
+        LOG('_ultimoPopupUid:', _ultimoPopupUid);
+        LOG('_ultimoPopupTs (ms atrás):', _ultimoPopupTs ? (Date.now() - _ultimoPopupTs) : 'nunca');
+        LOG('_ultimoCliqueTs (ms atrás):', _ultimoCliqueTs ? (Date.now() - _ultimoCliqueTs) : 'nunca');
+        LOG('_ultimoCliquePopupTs (ms atrás):', _ultimoCliquePopupTs ? (Date.now() - _ultimoCliquePopupTs) : 'nunca');
+        LOG('aberturas laranja:', aberturasLaranja, '| focos normais:', focosNormais);
+        LOG('abrirAbaPrivada substituído?', !!(window.abrirAbaPrivada && window.abrirAbaPrivada.__patchedV19));
+        LOG('wrap mudarAba?', !!(window.mudarAba && window.mudarAba.__patchedV19));
+        LOG('wrap tocarAudio?', !!(window.tocarAudio && window.tocarAudio.__patchedV19));
+        LOG('wrap mostrarToastAdmin?', !!(window.mostrarToastAdmin && window.mostrarToastAdmin.__patchedV19));
+        LOG('mostrarPopupPM foi tocado?', !!(window.mostrarPopupPM && window.mostrarPopupPM.__patchedV19));
+        LOG('admin bloqueadas:', adminBloqueadas, '| áudios bloqueados:', audiosBloqueados);
+        LOG('=================');
+    };
+
+    LOG('✅ v19 carregado');
+})();
+</script>
+<!-- ========== PATCH MSM GLOBAL v24 — Caminhão só na aba Global ========== -->
+<script>
+(function () {
+    'use strict';
+    const LOG = (...a) => console.log('%c[Patch MSM v24 🚛]', 'color:#f1c40f;font-weight:bold', ...a);
+    const sg = (fn, def) => { try { return fn(); } catch (e) { return def; } };
+
+    const CYCLE_MS_DEFAULT = 3600000;
+    const AVISO_MS = 5 * 60 * 1000;
+    const GIF_URL = 'https://media3.giphy.com/media/v1.Y2lkPTc5MGI3NjExMGxlMGppd2g4bjdydGY3eW9oc3JyOWY3OTRlZTUxc3dsczR2dGVoeSZlcD12MV9naWZzX3NlYXJjaCZjdD1n/XDiwD32MhnXg7fIMyx/giphy.gif';
+    const LS_KEY = 'msm_caminhao_local_state';
+
+    let cleanupData = null;
+    let cleanupListenerOn = false;
+    let tickInterval = null;
+    let primeiraCarga = true;
+    let ultimaLimpezaVista = 0;
+    let limpezaEmAndamento = false;
+    let sincronizando = false;
+    let observersInstalados = false;
+
+    // ============ FALLBACK LOCAL ============
+    function getLocal() {
+        try { const v = localStorage.getItem(LS_KEY); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+    }
+    function setLocal(d) {
+        try { localStorage.setItem(LS_KEY, JSON.stringify(d)); } catch (e) {}
+    }
+    function criarLocalFallback() {
+        const agora = Date.now();
+        const d = { next_at: agora + CYCLE_MS_DEFAULT, cycle_ms: CYCLE_MS_DEFAULT, started_at: agora, last_by: 'Local', version: 1, _local: true };
+        setLocal(d);
+        cleanupData = d;
+        LOG('💾 Timer local criado');
+        return d;
+    }
+    function garantirLocal() {
+        const local = getLocal();
+        if (!local || !local.next_at) return criarLocalFallback();
+        if (local.next_at < Date.now() - CYCLE_MS_DEFAULT) return criarLocalFallback();
+        cleanupData = local;
+        return local;
+    }
+
+    // ============================================================
+    // 🔥 REGRA DE VISIBILIDADE — SÓ GLOBAL
+    // ============================================================
+    function deveMostrarBanner() {
+        const abaAtiva = sg(() => abaAtiva, '');
+        // Se aba ativa é definida E não é global, NÃO mostrar
+        if (abaAtiva && abaAtiva !== 'global') return false;
+        // Se chat-header está visível, é conversa privada/sala → NÃO mostrar
+        const chatHeader = document.getElementById('chat-header');
+        if (chatHeader && chatHeader.style.display === 'flex') return false;
+        if (chatHeader && chatHeader.style.display === 'block') return false;
+        // Caso contrário, mostrar (está no global)
+        return true;
+    }
+
+    function esconderBannerAgora() {
+        const banner = document.getElementById('caminhao-banner');
+        if (banner && banner.style.display !== 'none') {
+            banner.style.display = 'none';
+        }
+    }
+
+    function mostrarBannerAgora() {
+        const banner = document.getElementById('caminhao-banner');
+        if (banner && banner.style.display === 'none') {
+            banner.style.display = 'block';
+        }
+    }
+
+    // ============ INJETAR BANNER ============
+    function injectUI() {
+        if (document.getElementById('caminhao-banner')) {
+            reposicionarBanner();
+            return;
+        }
+        const chatArea = document.querySelector('.chat-area');
+        if (!chatArea) return;
+
+        const banner = document.createElement('div');
+        banner.id = 'caminhao-banner';
+        banner.style.cssText = 'display:none; background: linear-gradient(90deg, #f1c40f, #f39c12); color: #2c3e50; padding: 10px 15px; font-size: 13px; font-weight: bold; text-align: center; border-bottom: 2px solid #e67e22; flex-shrink: 0; z-index: 10; box-shadow: 0 2px 6px rgba(0,0,0,0.15);';
+        banner.innerHTML = '🚛 O caminhão do lixo chega em: <span id="caminhao-tempo" style="color:#c0392b; font-size:16px; font-family: monospace;">--:--</span> 🗑️';
+
+        const chatHeader = chatArea.querySelector('#chat-header');
+        const chatHistory = chatArea.querySelector('.chat-history');
+        const tabBar = chatArea.querySelector('.tab-bar');
+
+        if (chatHeader && chatHistory) {
+            chatArea.insertBefore(banner, chatHistory);
+        } else if (tabBar && tabBar.nextSibling) {
+            chatArea.insertBefore(banner, tabBar.nextSibling);
+        } else {
+            chatArea.appendChild(banner);
+        }
+
+        LOG('🎨 Banner injetado dentro do chat');
+        reposicionarBanner();
+        atualizarBadge();
+    }
+
+    function reposicionarBanner() {
+        const banner = document.getElementById('caminhao-banner');
+        const chatArea = document.querySelector('.chat-area');
+        if (!banner || !chatArea) return;
+        const chatHistory = chatArea.querySelector('.chat-history');
+        if (chatHistory && banner.nextSibling !== chatHistory) {
+            chatArea.insertBefore(banner, chatHistory);
+        }
+    }
+
+    function formatarTempo(ms) {
+        if (ms <= 0) return '00:00';
+        const totalSec = Math.floor(ms / 1000);
+        const min = Math.floor(totalSec / 60);
+        const sec = totalSec % 60;
+        if (min >= 60) {
+            const hr = Math.floor(min / 60);
+            const m = min % 60;
+            return hr + 'h ' + String(m).padStart(2, '0') + 'm';
+        }
+        return String(min).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+    }
+
+    function atualizarBadge() {
+        const banner = document.getElementById('caminhao-banner');
+        const tempoEl = document.getElementById('caminhao-tempo');
+        if (!banner || !tempoEl) return;
+
+        // 🔥 REGRA CRÍTICA: se não deve mostrar, esconde e sai
+        if (!deveMostrarBanner()) {
+            esconderBannerAgora();
+            return;
+        }
+
+        mostrarBannerAgora();
+
+        if (!cleanupData) {
+            const local = garantirLocal();
+            if (local) cleanupData = local;
+        }
+
+        if (!cleanupData) {
+            tempoEl.innerText = '--:--';
+            return;
+        }
+
+        if (cleanupData.paused) {
+            tempoEl.innerText = '⏸️ PAUSADO';
+            banner.style.background = '#95a5a6';
+            banner.style.animation = 'none';
+            return;
+        }
+
+        const agora = Date.now();
+        const restante = cleanupData.next_at - agora;
+
+        if (restante <= 0) {
+            tempoEl.innerText = '⏰ Passando...';
+            banner.style.background = 'linear-gradient(90deg, #e74c3c, #c0392b)';
+            banner.style.color = 'white';
+            banner.style.animation = 'pulse 0.8s infinite';
+        } else if (restante <= AVISO_MS) {
+            tempoEl.innerText = formatarTempo(restante);
+            banner.style.background = 'linear-gradient(90deg, #e74c3c, #c0392b)';
+            banner.style.color = 'white';
+            banner.style.animation = 'pulse 1s infinite';
+        } else {
+            tempoEl.innerText = formatarTempo(restante);
+            banner.style.background = 'linear-gradient(90deg, #f1c40f, #f39c12)';
+            banner.style.color = '#2c3e50';
+            banner.style.animation = 'none';
+        }
+    }
+
+    function tocarBuzina() {
+        try {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            const ctx = new Ctx();
+            [0, 0.25].forEach(delay => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.value = 180;
+                gain.gain.setValueAtTime(0.15, ctx.currentTime + delay);
+                gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + delay + 0.18);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(ctx.currentTime + delay);
+                osc.stop(ctx.currentTime + delay + 0.2);
+            });
+        } catch (e) {}
+    }
+
+    function getAvisoMostrado() { try { return parseInt(localStorage.getItem('msm_caminhao_aviso_ciclo') || '0'); } catch (e) { return 0; } }
+    function setAvisoMostrado(v) { try { localStorage.setItem('msm_caminhao_aviso_ciclo', String(v)); } catch (e) {} }
+
+    function mostrarAviso() {
+        if (document.getElementById('caminhao-aviso')) return;
+        const overlay = document.createElement('div');
+        overlay.id = 'caminhao-aviso';
+        overlay.style.cssText = 'position:absolute; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); display:flex; justify-content:center; align-items:center; z-index:7000; padding:20px;';
+        overlay.innerHTML = `
+            <div style="background: linear-gradient(135deg, #2c3e50, #34495e); border: 3px solid #f1c40f; border-radius: 10px; padding: 25px; max-width: 420px; width: 100%; text-align: center; color: white; box-shadow: 0 10px 40px rgba(0,0,0,0.8);">
+                <div style="font-size: 64px; margin-bottom: 10px; animation: shake 0.6s infinite;">🚛</div>
+                <h2 style="color: #f1c40f; margin: 0 0 15px 0; font-size: 22px;">ATENÇÃO!</h2>
+                <p style="font-size: 15px; margin: 0 0 15px 0; line-height: 1.5;">O caminhão do lixo vai passar no chat global em <strong style="color:#f1c40f;">5 minutos</strong>.</p>
+                <p style="font-size: 13px; color: #bdc3c7; margin: 0 0 20px 0; line-height: 1.5;">Suas mensagens vão ser levadas. Salve o que quiser antes! 🗑️</p>
+                <button id="caminhao-entendi" style="background: #f1c40f; color: #2c3e50; border: none; padding: 12px 30px; border-radius: 6px; font-weight: bold; font-size: 15px; cursor: pointer;">Entendi</button>
+            </div>
+        `;
+        const msnWindow = document.getElementById('msn-window') || document.body;
+        msnWindow.appendChild(overlay);
+        tocarBuzina();
+        const btn = document.getElementById('caminhao-entendi');
+        if (btn) btn.onclick = () => overlay.remove();
+    }
+
+    function mostrarCaminhaoAtravessando(qtdApagada) {
+        if (document.getElementById('caminhao-animacao')) return;
+        const overlay = document.createElement('div');
+        overlay.id = 'caminhao-animacao';
+        overlay.style.cssText = 'position:absolute; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.88); display:flex; flex-direction:column; justify-content:center; align-items:center; z-index:7500; overflow:hidden; padding: 20px; box-sizing: border-box;';
+        overlay.innerHTML = `
+            <div style="text-align:center; color:white; margin-bottom: 15px;">
+                <h2 style="color: #f1c40f; font-size: 22px; margin: 0 0 8px 0; animation: pulse 0.8s infinite;">🚛 O CAMINHÃO CHEGOU! 🚛</h2>
+                <p style="color: #bdc3c7; font-size: 13px; margin: 0;">Levando ${qtdApagada} mensagem${qtdApagada !== 1 ? 's' : ''}...</p>
+            </div>
+            <img src="${GIF_URL}" style="max-width: 90%; max-height: 55vh; border-radius: 12px; box-shadow: 0 0 40px rgba(241,196,15,0.6); border: 3px solid #f1c40f;" alt="Caminhão do Lixo">
+            <div style="color: #bdc3c7; font-size: 12px; margin-top: 15px; font-style: italic;">Aguarde...</div>
+        `;
+        const msnWindow = document.getElementById('msn-window') || document.body;
+        msnWindow.appendChild(overlay);
+        setTimeout(() => { overlay.remove(); mostrarPopupPassou(qtdApagada); }, 4500);
+    }
+
+    function mostrarPopupPassou(qtdApagada) {
+        if (document.getElementById('caminhao-passou')) return;
+        const overlay = document.createElement('div');
+        overlay.id = 'caminhao-passou';
+        overlay.style.cssText = 'position:absolute; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.7); display:flex; justify-content:center; align-items:center; z-index:7500; padding:20px;';
+        overlay.innerHTML = `
+            <div style="background: linear-gradient(135deg, #27ae60, #2ecc71); border: 3px solid #f1c40f; border-radius: 10px; padding: 25px; max-width: 420px; width: 100%; text-align: center; color: white; box-shadow: 0 10px 40px rgba(0,0,0,0.8);">
+                <div style="font-size: 64px; margin-bottom: 10px;">✅</div>
+                <h2 style="color: #f1c40f; margin: 0 0 15px 0; font-size: 22px;">Caminhão passou! 🚛💨</h2>
+                <p style="font-size: 15px; margin: 0 0 10px 0;">🗑️ O chat está limpinho!</p>
+                <p style="font-size: 13px; color: #ecf0f1; margin: 0 0 20px 0;"><strong>${qtdApagada}</strong> mensagem${qtdApagada !== 1 ? 's' : ''} levada${qtdApagada !== 1 ? 's' : ''}</p>
+                <p style="font-size: 11px; color: #bdc3c7; margin: 0 0 20px 0;">Próxima limpeza em breve</p>
+                <button id="caminhao-ok" style="background: #f1c40f; color: #27ae60; border: none; padding: 12px 30px; border-radius: 6px; font-weight: bold; font-size: 15px; cursor: pointer;">Começar de novo</button>
+            </div>
+        `;
+        const msnWindow = document.getElementById('msn-window') || document.body;
+        msnWindow.appendChild(overlay);
+        const btn = document.getElementById('caminhao-ok');
+        if (btn) btn.onclick = () => overlay.remove();
+        setTimeout(() => { if (overlay.parentNode) overlay.remove(); }, 12000);
+    }
+
+    async function executarLimpeza() {
+        if (limpezaEmAndamento) return;
+        limpezaEmAndamento = true;
+        try {
+            const db = window.db, ref = window.ref, get = window.get, update = window.update, remove = window.remove;
+            if (!db || !ref || !get || !update || !remove) return;
+
+            const freshSnap = await get(ref(db, 'global_cleanup')).catch(() => null);
+            const fresh = (freshSnap && freshSnap.exists()) ? freshSnap.val() : cleanupData;
+            if (fresh && fresh.paused) { LOG('⏸️ pausado'); return; }
+            if (fresh && fresh.next_at > Date.now()) { LOG('⏭️ outro cliente executou'); return; }
+
+            let qtd = 0;
+            const msgsSnap = await get(ref(db, 'messages'));
+            if (msgsSnap.exists()) {
+                const msgs = msgsSnap.val();
+                for (const id in msgs) {
+                    const m = msgs[id];
+                    if (!m) continue;
+                    if (m.tipo === 'admin' || m.tipo === 'anuncio') continue;
+                    try { await remove(ref(db, 'messages/' + id)); qtd++; }
+                    catch (e) { console.warn('[v24] Falha delete:', id); }
+                }
+            }
+
+            const novoCiclo = {
+                next_at: Date.now() + (fresh && fresh.cycle_ms ? fresh.cycle_ms : CYCLE_MS_DEFAULT),
+                cycle_ms: (fresh && fresh.cycle_ms) ? fresh.cycle_ms : CYCLE_MS_DEFAULT,
+                last_cleanup_at: Date.now(),
+                last_cleanup_qtd: qtd,
+                started_at: Date.now(),
+                last_by: sg(() => meuNome, 'Sistema'),
+                version: ((fresh && fresh.version) ? fresh.version : 0) + 1
+            };
+
+            try { await update(ref(db, 'global_cleanup'), novoCiclo); }
+            catch (e) { console.warn('[v24] Firebase update falhou:', e.message); }
+
+            setLocal(novoCiclo);
+            cleanupData = novoCiclo;
+            LOG('🧹 Limpeza executada:', qtd);
+        } catch (e) { console.error('[v24] erro:', e); }
+        finally { limpezaEmAndamento = false; }
+    }
+
+    function tick() {
+        atualizarBadge();
+        if (!cleanupData) { garantirLocal(); return; }
+        if (cleanupData.paused) return;
+        const restante = cleanupData.next_at - Date.now();
+        const versao = cleanupData.version || 0;
+        if (restante > 0 && restante <= AVISO_MS && getAvisoMostrado() !== versao) {
+            setAvisoMostrado(versao);
+            mostrarAviso();
+        }
+        if (restante <= 0 && !limpezaEmAndamento) executarLimpeza();
+    }
+
+    async function tentarCriarNoFirebase() {
+        if (sincronizando) return;
+        sincronizando = true;
+        try {
+            const db = window.db, ref = window.ref, get = window.get, set = window.set;
+            if (!db || !ref || !get || !set) return;
+            const snap = await get(ref(db, 'global_cleanup'));
+            if (!snap.exists()) {
+                const local = getLocal() || criarLocalFallback();
+                await set(ref(db, 'global_cleanup'), {
+                    next_at: local.next_at, cycle_ms: local.cycle_ms,
+                    started_at: local.started_at || Date.now(),
+                    last_by: sg(() => meuNome, 'Sistema'), version: local.version || 1
+                });
+                LOG('☁️ Ciclo no Firebase criado');
+            } else {
+                const fb = snap.val();
+                if (fb && fb.next_at) { cleanupData = fb; setLocal(fb); LOG('☁️ Sincronizado do Firebase'); }
+            }
+        } catch (e) { LOG('⚠️ Firebase bloqueado, usando local'); }
+        finally { sincronizando = false; }
+    }
+
+    function setupListener() {
+        const db = window.db, ref = window.ref, onValue = window.onValue;
+        if (!db || !ref || !onValue) { setTimeout(setupListener, 1500); return; }
+        if (cleanupListenerOn) return;
+        cleanupListenerOn = true;
+
+        if (!cleanupData) garantirLocal();
+        tentarCriarNoFirebase();
+
+        onValue(ref(db, 'global_cleanup'), snap => {
+            if (!snap.exists()) return;
+            const newData = snap.val();
+            if (!newData || !newData.next_at) return;
+            const newLast = newData.last_cleanup_at || 0;
+            if (primeiraCarga) { primeiraCarga = false; ultimaLimpezaVista = newLast; }
+            else if (newLast > ultimaLimpezaVista) {
+                ultimaLimpezaVista = newLast;
+                mostrarCaminhaoAtravessando(newData.last_cleanup_qtd || 0);
+            }
+            cleanupData = newData;
+            setLocal(newData);
+            atualizarBadge();
+        });
+
+        setInterval(() => { if (cleanupData && cleanupData._local) tentarCriarNoFirebase(); }, 15000);
+        if (!tickInterval) tickInterval = setInterval(tick, 1000);
+        LOG('👁️ listener + fallback ativo');
+    }
+
+    // ============================================================
+    // 🔥 WRAPPERS — escondem o banner IMEDIATAMENTE
+    // ============================================================
+    function wrapAbrirAbaPrivada() {
+        const orig = window.abrirAbaPrivada;
+        if (typeof orig !== 'function' || orig.__patchedV24) return;
+        window.abrirAbaPrivada = function () {
+            esconderBannerAgora(); // 🔥 antes de qualquer coisa
+            const r = orig.apply(this, arguments);
+            setTimeout(atualizarBadge, 100);
+            setTimeout(atualizarBadge, 500);
+            return r;
+        };
+        window.abrirAbaPrivada.__patchedV24 = true;
+        LOG('✅ wrap: abrirAbaPrivada');
+    }
+
+    function wrapAbrirAbaSala() {
+        const orig = window.abrirAbaSala;
+        if (typeof orig !== 'function' || orig.__patchedV24) return;
+        window.abrirAbaSala = function () {
+            esconderBannerAgora();
+            const r = orig.apply(this, arguments);
+            setTimeout(atualizarBadge, 100);
+            setTimeout(atualizarBadge, 500);
+            return r;
+        };
+        window.abrirAbaSala.__patchedV24 = true;
+        LOG('✅ wrap: abrirAbaSala');
+    }
+
+    function wrapMudarAba() {
+        const orig = window.mudarAba;
+        if (typeof orig !== 'function' || orig.__patchedV24) return;
+        window.mudarAba = function (id) {
+            // 🔥 Esconde IMEDIATAMENTE se não for global
+            if (id && id !== 'global') {
+                esconderBannerAgora();
+            }
+            const r = orig.apply(this, arguments);
+            setTimeout(() => { injectUI(); atualizarBadge(); }, 50);
+            setTimeout(atualizarBadge, 200);
+            return r;
+        };
+        window.mudarAba.__patchedV24 = true;
+        LOG('✅ wrap: mudarAba');
+    }
+
+    function wrapMudarAbaTop() {
+        const orig = window.mudarAbaTop;
+        if (typeof orig !== 'function' || orig.__patchedV24) return;
+        window.mudarAbaTop = function (tipo) {
+            if (tipo !== 'global') esconderBannerAgora();
+            const r = orig.apply(this, arguments);
+            setTimeout(atualizarBadge, 50);
+            return r;
+        };
+        window.mudarAbaTop.__patchedV24 = true;
+        LOG('✅ wrap: mudarAbaTop');
+    }
+
+    // ============================================================
+    // 🔥 OBSERVERS — detectam qualquer mudança no DOM
+    // ============================================================
+    function setupObservers() {
+        if (observersInstalados) return;
+        observersInstalados = true;
+
+        // Observer no chat-header: quando aparece/desaparece (conversa vs global)
+        const chatHeader = document.getElementById('chat-header');
+        if (chatHeader) {
+            new MutationObserver(() => {
+                atualizarBadge();
+            }).observe(chatHeader, { attributes: true, attributeFilter: ['style'] });
+        }
+
+        // Observer na chat-area: detecta se o banner foi removido ou reposicionado
+        const chatArea = document.querySelector('.chat-area');
+        if (chatArea) {
+            new MutationObserver((muts) => {
+                let bannerMexido = false;
+                muts.forEach(m => {
+                    m.removedNodes.forEach(n => {
+                        if (n.id === 'caminhao-banner' || (n.querySelector && n.querySelector('#caminhao-banner'))) bannerMexido = true;
+                    });
+                });
+                if (bannerMexido) setTimeout(() => { injectUI(); atualizarBadge(); }, 30);
+            }).observe(chatArea, { childList: true, subtree: false });
+        }
+    }
+
+    // ============================================================
+    // ADMIN
+    // ============================================================
+    window.forcarLimpezaGlobal = async function () {
+        if (!confirm('🚛 Forçar limpeza AGORA?')) return;
+        const db = window.db, ref = window.ref;
+        if (!db || !ref) return;
+        try { await window.update(ref(db, 'global_cleanup'), { next_at: Date.now() - 1 }); }
+        catch (e) { if (cleanupData) { cleanupData.next_at = Date.now() - 1; setLocal(cleanupData); } }
+    };
+
+    window.pausarCaminhao = async function () {
+        const db = window.db, ref = window.ref, get = window.get;
+        if (!db || !ref || !get) return;
+        const snap = await get(ref(db, 'global_cleanup')).catch(() => null);
+        const data = (snap && snap.exists()) ? snap.val() : (cleanupData || {});
+        if (data.paused) {
+            const rem = data.remaining_ms || (data.cycle_ms || CYCLE_MS_DEFAULT);
+            try { await window.update(ref(db, 'global_cleanup'), { paused: false, next_at: Date.now() + rem, remaining_ms: null }); } catch (e) {}
+            if (cleanupData) { cleanupData.paused = false; cleanupData.next_at = Date.now() + rem; setLocal(cleanupData); }
+            alert('▶️ Reativado');
+        } else {
+            const rem = Math.max(0, data.next_at - Date.now());
+            try { await window.update(ref(db, 'global_cleanup'), { paused: true, remaining_ms: rem }); } catch (e) {}
+            if (cleanupData) { cleanupData.paused = true; setLocal(cleanupData); }
+            alert('⏸️ Pausado');
+        }
+    };
+
+    window.modoTesteCaminhao = async function () {
+        if (!confirm('🧪 Modo teste? Ciclo de 30s.')) return;
+        const db = window.db, ref = window.ref;
+        const novo = { cycle_ms: 30000, next_at: Date.now() + 30000, paused: false, remaining_ms: null };
+        try { if (db && ref) await window.update(ref(db, 'global_cleanup'), novo); } catch (e) {}
+        if (cleanupData) { Object.assign(cleanupData, novo); setLocal(cleanupData); }
+        alert('✅ Modo teste (30s)');
+    };
+
+    window.resetarCaminhao = async function () {
+        if (!confirm('🔄 Resetar para 1 hora?')) return;
+        const db = window.db, ref = window.ref;
+        const novo = {
+            next_at: Date.now() + CYCLE_MS_DEFAULT, cycle_ms: CYCLE_MS_DEFAULT,
+            started_at: Date.now(), last_by: sg(() => meuNome, 'Admin'), version: Date.now()
+        };
+        try { if (db && ref) await window.set(ref(db, 'global_cleanup'), novo); } catch (e) {}
+        cleanupData = novo;
+        setLocal(novo);
+        alert('✅ Resetado para 1 hora');
+    };
+
+    function injectAdminControls() {
+        const adminBox = document.querySelector('.admin-box');
+        if (!adminBox || document.getElementById('caminhao-admin-section')) return;
+        const section = document.createElement('div');
+        section.id = 'caminhao-admin-section';
+        section.className = 'admin-section';
+        section.innerHTML = `
+            <h3>🚛 Caminhão do Lixo (Global)</h3>
+            <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                <button onclick="forcarLimpezaGlobal()" style="background:#e74c3c;color:white;border:none;padding:6px 10px;border-radius:4px;font-size:11px;font-weight:bold;cursor:pointer;">🚛 Forçar limpeza</button>
+                <button onclick="pausarCaminhao()" style="background:#f39c12;color:white;border:none;padding:6px 10px;border-radius:4px;font-size:11px;font-weight:bold;cursor:pointer;">⏸️ Pausar/Ativar</button>
+                <button onclick="modoTesteCaminhao()" style="background:#9b59b6;color:white;border:none;padding:6px 10px;border-radius:4px;font-size:11px;font-weight:bold;cursor:pointer;">🧪 Modo teste</button>
+                <button onclick="resetarCaminhao()" style="background:#3498db;color:white;border:none;padding:6px 10px;border-radius:4px;font-size:11px;font-weight:bold;cursor:pointer;">🔄 Resetar</button>
+            </div>
+        `;
+        const fecharBtn = adminBox.querySelector('.btn-cancelar');
+        if (fecharBtn) adminBox.insertBefore(section, fecharBtn);
+        else adminBox.appendChild(section);
+    }
+
+    // ============ INSTALAR ============
+    function instalarWrappers() {
+        wrapAbrirAbaPrivada();
+        wrapAbrirAbaSala();
+        wrapMudarAba();
+        wrapMudarAbaTop();
+    }
+
+    function init() {
+        injectUI();
+        instalarWrappers();
+        setupObservers();
+        injectAdminControls();
+        if (sg(() => meuId, '') && !cleanupListenerOn) setupListener();
+    }
+    init();
+    [300, 1000, 2000, 4000, 7000].forEach(t => setTimeout(() => {
+        injectUI(); instalarWrappers(); setupObservers(); injectAdminControls();
+        if (sg(() => meuId, '') && !cleanupListenerOn) setupListener();
+    }, t));
+
+    // Verifica a cada 500ms (mais responsivo)
+    setInterval(() => { injectUI(); atualizarBadge(); injectAdminControls(); }, 500);
+
+    window._patch_v24_debug = function () {
+        LOG('=== DEBUG v24 ===');
+        LOG('cleanupData:', cleanupData);
+        LOG('abaAtiva:', sg(() => abaAtiva, '?'));
+        LOG('deveMostrarBanner?', deveMostrarBanner());
+        LOG('chat-header display:', document.getElementById('chat-header')?.style.display || 'n/a');
+        LOG('badge existe?', !!document.getElementById('caminhao-banner'));
+        LOG('badge display:', document.getElementById('caminhao-banner')?.style.display || 'n/a');
+        LOG('restante (ms):', cleanupData ? (cleanupData.next_at - Date.now()) : 'n/a');
+        LOG('=================');
+    };
+
+    LOG('✅ v24 carregado — banner SÓ na aba Global');
+})();
+</script>
 </body>
 </html>
